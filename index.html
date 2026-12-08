@@ -95,8 +95,8 @@
 
   <!-- 驗證 -->
   <section id="loginView" class="card" hidden>
-    <h2>請先確認學生身分</h2>
-    <p class="muted small" style="margin-top:-4px">請輸入下面的資料,通過後才能請假與查看紀錄。</p>
+    <h2>請先確認家長身分</h2>
+    <p class="muted small" style="margin-top:-4px">請輸入報名時登記的家長姓名與電話後四碼,不需要輸入座號。</p>
     <form id="loginForm" autocomplete="off" novalidate>
       <div id="fields"></div>
       <button class="btn primary" id="loginBtn" type="submit">進入請假</button>
@@ -108,6 +108,12 @@
     <div class="who">
       <div><strong id="who"></strong> 家長您好</div>
       <button class="link" id="logout" type="button">登出</button>
+    </div>
+
+    <!-- 家長名下有兩位以上學生時才會顯示 -->
+    <div class="card" id="studentCard" hidden>
+      <label for="studentSel">您有多位孩子就讀,請選擇要幫哪一位請假</label>
+      <select id="studentSel"></select>
     </div>
 
     <div class="card">
@@ -159,7 +165,7 @@
   // ★★ 把下面這行換成 Apps Script「管理部署作業」裡的網頁應用程式網址(結尾是 /exec)
   var API_URL = 'https://script.google.com/macros/s/AKfycbywET-JxNC0gPN7hqaj3qs2xHsvf3JcLqFcebzNnacV5zEdGrYsj9NVt1Y8dFbCT9Gvew/exec';
 
-  var cfg = null, creds = null, sel = {}, picked = [], openDates = [];
+  var cfg = null, creds = null, sid = null, students = [], curName = '', sel = {}, picked = [], openDates = [];
   var $ = function (id) { return document.getElementById(id); };
 
   function showBanner(kind, msg) {
@@ -169,7 +175,7 @@
     b.scrollIntoView({ block: 'nearest' });
   }
   function clearBanner() { $('banner').hidden = true; }
-  function setBusy(on) { $('loginBtn').disabled = on; $('submitBtn').disabled = on; }
+  function setBusy(on) { $('loginBtn').disabled = on; $('submitBtn').disabled = on; $('studentSel').disabled = on; }
 
   // 呼叫 Apps Script。用 text/plain 送出,瀏覽器就不會多送一次預檢請求(Apps Script 不支援預檢)
   function post(body) {
@@ -187,9 +193,9 @@
   }
 
   function run(fn, args, ok) {
-    var body = fn === 'apiLogin' ? { action: 'login', creds: args[0] }
-             : fn === 'apiSubmit' ? { action: 'submit', creds: args[0], payload: args[1] }
-             : { action: 'cancel', creds: args[0], id: args[1] };
+    var body = fn === 'apiLogin' ? { action: 'login', creds: args[0], sid: args[1] }
+             : fn === 'apiSubmit' ? { action: 'submit', creds: args[0], payload: args[1], sid: args[2] }
+             : { action: 'cancel', creds: args[0], id: args[1], sid: args[2] };
     setBusy(true);
     post(body).then(function (res) {
       setBusy(false); ok(res);
@@ -280,7 +286,8 @@
   }
   function updateSummary() {
     var d = datesText(), s = sessionText();
-    $('summary').textContent = (d && s) ? d + ' ' + s + '請假' : '選好日期與節次後,這裡會顯示請假內容。';
+    var who = students.length > 1 && curName ? curName + ':' : '';
+    $('summary').textContent = (d && s) ? who + d + ' ' + s + '請假' : '選好日期與節次後,這裡會顯示請假內容。';
   }
   $('allNight').addEventListener('click', function () { cfg.sessions.forEach(function (s) { sel[s.id] = true; }); refreshStrip(); });
   $('clearSel').addEventListener('click', function () { sel = {}; refreshStrip(); });
@@ -377,7 +384,7 @@
             return;
           }
           clearBanner();
-          run('apiCancel', [creds, r.id], function (res) {
+          run('apiCancel', [creds, r.id, sid], function (res) {
             if (!res.ok) { showBanner('error', res.msg); return; }
             showBanner('ok', '已撤銷 ' + r.label + ' ' + r.sessions + ' 的請假。');
             applyData(res);
@@ -393,6 +400,30 @@
     if (res.records) renderRecords(res.records);
   }
 
+  /* 學生:一位就直接顯示;兩位以上才出現下拉選單 */
+  function studentLabel(s) { return (s.cls ? s.cls + ' ' : '') + s.seat + '號 ' + s.name; }
+  function setStudent(res) {
+    sid = res.sid; curName = res.name;
+    $('who').textContent = studentLabel(res);
+  }
+  function renderStudents(list, currentSid) {
+    students = list || [];
+    var sel2 = $('studentSel'); sel2.innerHTML = '';
+    students.forEach(function (s) { sel2.add(new Option(studentLabel(s), s.sid)); });
+    sel2.value = currentSid;
+    $('studentCard').hidden = students.length < 2;
+  }
+  $('studentSel').addEventListener('change', function () {
+    var want = $('studentSel').value;
+    clearBanner();
+    run('apiLogin', [creds, want], function (res) {
+      if (!res.ok) { showBanner('error', res.msg); $('studentSel').value = sid; return; }
+      setStudent(res);
+      updateSummary();
+      applyData(res);
+    });
+  });
+
   /* 登入 */
   $('loginForm').addEventListener('submit', function (e) {
     e.preventDefault(); clearBanner();
@@ -402,7 +433,8 @@
       if (!res.ok) { showBanner('error', res.msg); return; }
       creds = vals;
       cfg.verify.forEach(function (v, i) { $('f' + i).value = ''; });
-      $('who').textContent = (res.cls ? res.cls + ' ' : '') + res.seat + '號 ' + res.name;
+      setStudent(res);
+      renderStudents(res.students, res.sid);
       sel = {}; picked = []; refreshStrip();
       $('reason').value = ''; $('note').value = '';
       applyData(res);
@@ -424,9 +456,9 @@
       sessions: st.map(function (s) { return s.id; }),
       reason: $('reason').value,
       note: $('note').value
-    }], function (res) {
+    }, sid], function (res) {
       if (!res.ok) { showBanner('error', res.msg); return; }
-      showBanner('ok', '已送出:' + res.summary + '。');
+      showBanner('ok', '已送出:' + (students.length > 1 ? curName + ' ' : '') + res.summary + '。');
       sel = {}; picked = []; refreshStrip(); $('reason').value = ''; $('note').value = '';
       applyData(res);
     });
@@ -434,7 +466,8 @@
 
   /* 登出(共用手機時使用) */
   $('logout').addEventListener('click', function () {
-    creds = null; sel = {}; picked = []; clearBanner(); show('login');
+    creds = null; sid = null; students = []; curName = ''; $('studentCard').hidden = true;
+    sel = {}; picked = []; clearBanner(); show('login');
   });
 })();
 </script>
